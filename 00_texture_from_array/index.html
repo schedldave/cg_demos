@@ -20,6 +20,7 @@
   button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: var(--fg); cursor: pointer; }
   button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
   label { display: inline-flex; gap: 6px; align-items: center; color: var(--fg); }
+  select { font: inherit; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
   canvas { width: 100%; aspect-ratio: 1; display: block; border: 1px solid var(--line); border-radius: 8px; }
   #msg { min-height: 1.4em; color: var(--muted); font-size: 14px; }
   #msg.err { color: #d0412e; }
@@ -43,14 +44,20 @@
       <textarea id="src" spellcheck="false" aria-label="JavaScript that defines w, h and data"></textarea>
       <div class="bar">
         <button class="primary" id="run">Run (Ctrl+Enter)</button>
-        <label><input type="checkbox" id="linear"> LINEAR filtering</label>
+        <label>Filter <select id="filter">
+          <option value="nearest">NEAREST</option>
+          <option value="linear">LINEAR (bilinear)</option>
+          <option value="cubic">bicubic (in the shader)</option>
+        </select></label>
         <label><input type="checkbox" id="flip"> flipY</label>
       </div>
       <div id="msg"></div>
     </section>
     <section>
       <canvas id="gl" width="640" height="640" aria-label="the texture on a quad"></canvas>
-      <div class="hint">Checker board behind the quad = transparent (alpha &lt; 255).</div>
+      <div class="hint">Checker board behind the quad = transparent (alpha &lt; 255).
+        NEAREST and LINEAR are sampler settings (<code>gl.TEXTURE_MAG_FILTER</code>); WebGL has no bicubic sampler,
+        so the bicubic mode reads 4 × 4 texels with <code>texelFetch</code> and weights them in the fragment shader (Catmull-Rom).</div>
     </section>
   </div>
 </main>
@@ -109,9 +116,28 @@ in vec2 pos; out vec2 v_uv;
 void main() { v_uv = pos * 0.5 + 0.5; gl_Position = vec4(pos * 0.9, 0.0, 1.0); }`;
 const fs = `#version 300 es
 precision highp float;
-uniform sampler2D tex; in vec2 v_uv; out vec4 color;
+uniform sampler2D tex; uniform int cubic; in vec2 v_uv; out vec4 color;
+vec4 w4(float t) {   // Catmull-Rom weights for the texels at -1, 0, +1, +2
+  float t2 = t * t, t3 = t2 * t;
+  return vec4(-0.5*t3 + t2 - 0.5*t, 1.5*t3 - 2.5*t2 + 1.0, -1.5*t3 + 2.0*t2 + 0.5*t, 0.5*t3 - 0.5*t2);
+}
+vec4 bicubic(vec2 uv) {
+  ivec2 size = textureSize(tex, 0);
+  vec2 p = uv * vec2(size) - 0.5;          // texel centres are at integer positions
+  vec2 i = floor(p), f = p - i;
+  vec4 wx = w4(f.x), wy = w4(f.y), sum = vec4(0.0);
+  for (int y = -1; y <= 2; y++) {
+    vec4 row = vec4(0.0);
+    for (int x = -1; x <= 2; x++) {
+      ivec2 q = clamp(ivec2(i) + ivec2(x, y), ivec2(0), size - 1);   // clamp to edge
+      row += wx[x + 1] * texelFetch(tex, q, 0);
+    }
+    sum += wy[y + 1] * row;
+  }
+  return clamp(sum, 0.0, 1.0);
+}
 void main() {
-  vec4 t = texture(tex, v_uv);
+  vec4 t = cubic == 1 ? bicubic(v_uv) : texture(tex, v_uv);
   vec2 c = floor(gl_FragCoord.xy / 16.0);
   vec3 bg = mix(vec3(0.8), vec3(0.6), mod(c.x + c.y, 2.0));
   color = vec4(mix(bg, t.rgb, t.a), 1.0);
@@ -143,28 +169,29 @@ function run() {
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, document.getElementById("flip").checked);
   gl.texImage2D(gl.TEXTURE_2D, 0, fmt, w, h, 0, fmt, gl.UNSIGNED_BYTE, data);
-  const f = document.getElementById("linear").checked ? gl.LINEAR : gl.NEAREST;
+  const mode = document.getElementById("filter").value;
+  const f = mode === "linear" ? gl.LINEAR : gl.NEAREST;
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, f); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, f);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.viewport(0, 0, canvas.width, canvas.height); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
-  gl.useProgram(prog); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  gl.useProgram(prog); gl.uniform1i(gl.getUniformLocation(prog, "cubic"), mode === "cubic" ? 1 : 0); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   msg.textContent = `${w} × ${h} pixels, ${ch} byte(s) per pixel, ${data.length} bytes`;
 }
 function setUrl(preset) {
   const q = new URLSearchParams(location.search);
   if (preset) q.set("preset", preset);
-  const f = document.getElementById("flip").checked, l = document.getElementById("linear").checked;
-  f ? q.set("flip", "1") : q.delete("flip"); l ? q.set("linear", "1") : q.delete("linear");
+  const f = document.getElementById("flip").checked, m = document.getElementById("filter").value;
+  f ? q.set("flip", "1") : q.delete("flip"); q.delete("linear"); m !== "nearest" ? q.set("filter", m) : q.delete("filter");
   history.replaceState(null, "", "?" + q.toString());
 }
 document.querySelectorAll("[data-preset]").forEach(b => b.addEventListener("click", () => { src.value = PRESETS[b.dataset.preset]; setUrl(b.dataset.preset); run(); }));
 document.getElementById("run").addEventListener("click", run);
-document.getElementById("linear").addEventListener("change", () => { setUrl(); run(); });
+document.getElementById("filter").addEventListener("change", () => { setUrl(); run(); });
 document.getElementById("flip").addEventListener("change", () => { setUrl(); run(); });
 src.addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); run(); } });
 const Q = new URLSearchParams(location.search);
 document.getElementById("flip").checked = Q.get("flip") === "1";
-document.getElementById("linear").checked = Q.get("linear") === "1";
+document.getElementById("filter").value = ["nearest", "linear", "cubic"].includes(Q.get("filter")) ? Q.get("filter") : (Q.get("linear") === "1" ? "linear" : "nearest");
 src.value = PRESETS[Q.get("preset")] || PRESETS.smiley;
 run();
 </script>
