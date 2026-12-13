@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Texture from an Array</title>
+<style>
+  :root { --bg: #ffffff; --fg: #1d1d1f; --muted: #6b6b70; --line: #d9d9de; --accent: #1F6FBF; --code: #f4f5f7; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #17181b; --fg: #ececf0; --muted: #a0a0a8; --line: #34353a; --accent: #6db3ff; --code: #222327; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.45 system-ui, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 1100px; margin: 0 auto; padding: 20px 16px 32px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p.lead { margin: 0 0 16px; color: var(--muted); }
+  .grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 20px; }
+  @media (max-width: 800px) { .grid { grid-template-columns: 1fr; } }
+  textarea { width: 100%; height: 360px; resize: vertical; font: 14px/1.4 Consolas, "Cascadia Mono", monospace; padding: 10px;
+             background: var(--code); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; tab-size: 2; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0; }
+  button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: var(--fg); cursor: pointer; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  label { display: inline-flex; gap: 6px; align-items: center; color: var(--fg); }
+  canvas { width: 100%; aspect-ratio: 1; display: block; border: 1px solid var(--line); border-radius: 8px; }
+  #msg { min-height: 1.4em; color: var(--muted); font-size: 14px; }
+  #msg.err { color: #d0412e; }
+  .hint { font-size: 13px; color: var(--muted); margin-top: 8px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Texture from an Array</h1>
+  <p class="lead">Define <code>w</code>, <code>h</code> and a <code>Uint8Array data</code> with 1, 3 or 4 bytes per pixel, then press Run.
+     The quad shows uv (0,0) at the bottom left. WebGL puts the <b>first row</b> of <code>data</code> at v = 0, the <b>bottom</b>.
+     Image files and most image libraries store the top row first; that is what flipY is for.</p>
+  <div class="grid">
+    <section>
+      <div class="bar">
+        <button data-preset="quiz1">Quiz 1</button>
+        <button data-preset="quiz2">Quiz 2</button>
+        <button data-preset="quiz3">Quiz 3</button>
+        <button data-preset="smiley">Smiley (2D array)</button>
+      </div>
+      <textarea id="src" spellcheck="false" aria-label="JavaScript that defines w, h and data"></textarea>
+      <div class="bar">
+        <button class="primary" id="run">Run (Ctrl+Enter)</button>
+        <label><input type="checkbox" id="linear"> LINEAR filtering</label>
+        <label><input type="checkbox" id="flip"> flipY</label>
+      </div>
+      <div id="msg"></div>
+    </section>
+    <section>
+      <canvas id="gl" width="640" height="640" aria-label="the texture on a quad"></canvas>
+      <div class="hint">Checker board behind the quad = transparent (alpha &lt; 255).</div>
+    </section>
+  </div>
+</main>
+<script>
+const PRESETS = {
+quiz1: `const w = 5, h = 5;
+const data = new Uint8Array([   // 1 byte per pixel (grey)
+    0,   0, 255,   0,   0,
+    0, 255, 255, 255,   0,
+  255,   0, 255,   0, 255,
+    0,   0, 255,   0,   0,
+    0,   0, 255,   0,   0,
+]);`,
+quiz2: `const w = 2, h = 2;
+const data = new Uint8Array([
+  255,   0,   0, 255,     0, 255,   0, 255,
+    0,   0, 255, 255,   255, 255, 255,   0,
+]);`,
+quiz3: `const w = 64, h = 64;
+const data = new Uint8Array(w * h * 4);
+for (let y = 0; y < h; y++) {
+  for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4;
+    const check = ((x >> 3) + (y >> 3)) % 2;
+    data[i + 0] = x * 4;        // R
+    data[i + 1] = y * 4;        // G
+    data[i + 2] = check * 255;  // B
+    data[i + 3] = 255;          // A
+  }
+}`,
+smiley: `// a 2D array, row 0 written at the top (like an image file)
+// -> flat Uint8Array. Is the smiley the right way up? Try flipY.
+const pixels = [
+  [0, 0, 1, 1, 1, 1, 0, 0],
+  [0, 1, 0, 0, 0, 0, 1, 0],
+  [1, 0, 1, 0, 0, 1, 0, 1],
+  [1, 0, 0, 0, 0, 0, 0, 1],
+  [1, 0, 1, 0, 0, 1, 0, 1],
+  [1, 0, 0, 1, 1, 0, 0, 1],
+  [1, 0, 0, 0, 0, 0, 0, 1],
+  [0, 1, 1, 1, 1, 1, 1, 0],
+];
+const h = pixels.length, w = pixels[0].length;
+const data = new Uint8Array(w * h);
+for (let y = 0; y < h; y++)
+  for (let x = 0; x < w; x++)
+    data[y * w + x] = pixels[y][x] ? 0 : 255;   // 1 = black`};
+
+const canvas = document.getElementById("gl");
+const gl = canvas.getContext("webgl2", { premultipliedAlpha: false });
+const msg = document.getElementById("msg");
+const src = document.getElementById("src");
+
+const vs = `#version 300 es
+in vec2 pos; out vec2 v_uv;
+void main() { v_uv = pos * 0.5 + 0.5; gl_Position = vec4(pos * 0.9, 0.0, 1.0); }`;
+const fs = `#version 300 es
+precision highp float;
+uniform sampler2D tex; in vec2 v_uv; out vec4 color;
+void main() {
+  vec4 t = texture(tex, v_uv);
+  vec2 c = floor(gl_FragCoord.xy / 16.0);
+  vec3 bg = mix(vec3(0.8), vec3(0.6), mod(c.x + c.y, 2.0));
+  color = vec4(mix(bg, t.rgb, t.a), 1.0);
+}`;
+function sh(type, s) { const o = gl.createShader(type); gl.shaderSource(o, s); gl.compileShader(o);
+  if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o)); return o; }
+let prog, tex;
+if (!gl) { msg.textContent = "WebGL 2 is not available in this browser."; msg.className = "err"; }
+else {
+  prog = gl.createProgram(); gl.attachShader(prog, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(prog);
+  const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog, "pos"); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  tex = gl.createTexture();
+}
+
+function run() {
+  if (!gl) return;
+  msg.textContent = ""; msg.className = "";
+  let res;
+  try { res = new Function(src.value + "\nreturn { w, h, data };")(); }
+  catch (e) { msg.textContent = "JavaScript error: " + e.message; msg.className = "err"; return; }
+  const { w, h, data } = res;
+  if (!(data instanceof Uint8Array)) { msg.textContent = "data must be a Uint8Array (a typed array), not a normal array."; msg.className = "err"; return; }
+  const ch = data.length / (w * h);
+  const fmt = { 1: gl.LUMINANCE, 3: gl.RGB, 4: gl.RGBA }[ch];
+  if (!fmt) { msg.textContent = `data.length = ${data.length}, but w · h = ${w * h}: need 1, 3 or 4 bytes per pixel.`; msg.className = "err"; return; }
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, document.getElementById("flip").checked);
+  gl.texImage2D(gl.TEXTURE_2D, 0, fmt, w, h, 0, fmt, gl.UNSIGNED_BYTE, data);
+  const f = document.getElementById("linear").checked ? gl.LINEAR : gl.NEAREST;
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, f); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, f);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.viewport(0, 0, canvas.width, canvas.height); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.useProgram(prog); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  msg.textContent = `${w} × ${h} pixels, ${ch} byte(s) per pixel, ${data.length} bytes`;
+}
+function setUrl(preset) {
+  const q = new URLSearchParams(location.search);
+  if (preset) q.set("preset", preset);
+  const f = document.getElementById("flip").checked, l = document.getElementById("linear").checked;
+  f ? q.set("flip", "1") : q.delete("flip"); l ? q.set("linear", "1") : q.delete("linear");
+  history.replaceState(null, "", "?" + q.toString());
+}
+document.querySelectorAll("[data-preset]").forEach(b => b.addEventListener("click", () => { src.value = PRESETS[b.dataset.preset]; setUrl(b.dataset.preset); run(); }));
+document.getElementById("run").addEventListener("click", run);
+document.getElementById("linear").addEventListener("change", () => { setUrl(); run(); });
+document.getElementById("flip").addEventListener("change", () => { setUrl(); run(); });
+src.addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); run(); } });
+const Q = new URLSearchParams(location.search);
+document.getElementById("flip").checked = Q.get("flip") === "1";
+document.getElementById("linear").checked = Q.get("linear") === "1";
+src.value = PRESETS[Q.get("preset")] || PRESETS.smiley;
+run();
+</script>
+</body>
+</html>
