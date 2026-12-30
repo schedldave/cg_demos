@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Projected Shadows</title>
+<style>
+:root{--L:#d98a00;--h:#1a8a5a;--V:#1f6fbf;--P:#7030a0}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.4 Roboto,"Segoe UI",Arial,sans-serif;color:#333;background:#fff;height:100vh;display:flex;flex-direction:column}
+header{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:15px;align-items:center;padding:8px 16px;border-bottom:1px solid #ddd}
+h1{font-size:22px;font-weight:300;margin:0 8px 0 0}
+button,select{font:inherit;padding:3px 9px;border:1px solid #bbb;border-radius:6px;background:#fff;cursor:pointer}
+button.on{background:#7030a0;border-color:#7030a0;color:#fff}
+#views{flex:1;min-height:180px;display:flex}
+#views>div{flex:1;position:relative;min-width:0;overflow:hidden}
+#views>div+div{border-left:1px solid #ddd}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
+.cap{position:absolute;left:14px;top:8px;color:#777;font-size:14px;z-index:2;pointer-events:none}
+footer{display:flex;flex-wrap:wrap;gap:12px 34px;align-items:center;justify-content:center;border-top:1px solid #ddd;padding:10px 16px;background:#fafafa}
+.box>b{display:block;font-weight:500;margin-bottom:4px;font-size:15px}
+.eq{display:flex;align-items:center;gap:8px;font-size:18px}
+.m{display:inline-grid;gap:2px 14px;padding:4px 12px;border:2px solid #555;border-top:0;border-bottom:0;border-radius:8px;text-align:center;font-variant-numeric:tabular-nums}
+.L{color:var(--L);font-weight:600}.h{color:var(--h);font-weight:600}.V{color:var(--V);font-weight:600}.P{color:var(--P);font-weight:600}
+ol{margin:0;padding-left:20px}
+#msg{color:#c62828;font-weight:500;min-height:1.4em;text-align:center;width:100%}
+#same{font-size:14px;color:#777}
+label{white-space:nowrap}input[type=range]{vertical-align:middle;width:80px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Projected Shadows</h1>
+  <span id="objs"></span>
+  <label class="h">floor h <input id="h" type="range" min="-1" max="3" step="0.5"></label>
+  <label class="L">light depth L<sub>z</sub> <input id="lz" type="range" min="-4" max="4" step="0.5"></label>
+  <label><input id="all" type="checkbox"> all rays</label>
+  <span>matrix: <button id="m2">2D (3×3)</button> <button id="m3">3D (4×4)</button></span>
+  <button id="reset">reset</button>
+</header>
+<div id="views">
+  <div><span class="cap">Side view: drag the light, the object or the floor. Click a corner to select V.</span><canvas id="c"></canvas></div>
+  <div id="v3"><span class="cap">3D: the same matrix flattens the mesh. Drag to look around.</span></div>
+</div>
+<footer>
+  <div class="box"><b>Where does the matrix come from?</b>
+    <ol>
+      <li>Ray: <span class="P">P</span> = <span class="L">L</span> + t · (<span class="V">V</span> − <span class="L">L</span>)</li>
+      <li>Hits the floor y = <span class="h">h</span>: t = (<span class="L">L<sub>y</sub></span> − <span class="h">h</span>) / (<span class="L">L<sub>y</sub></span> − <span class="V">V<sub>y</sub></span>)</li>
+      <li>Dividing is the job of w = <span class="L">L<sub>y</sub></span> − <span class="V">V<sub>y</sub></span></li>
+    </ol>
+  </div>
+  <div class="box"><b>Only <span class="L">light</span> and <span class="h">floor</span></b><div class="eq" id="sym"></div></div>
+  <div class="box"><b>With numbers <span id="same"></span></b><div class="eq" id="num"></div></div>
+  <div class="box"><b>Divide by w</b><div class="eq" id="div"></div></div>
+  <div id="msg"></div>
+</footer>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+<script type="module">
+// Projected ("planar") shadows, Jim Blinn 1988: every vertex V is moved along the ray from the light L to the floor y = h.
+const $ = id => document.getElementById(id), q = new URLSearchParams(location.search);
+const star = [...Array(10)].map((_, i) => { const a = Math.PI / 2 + i * Math.PI / 5, r = i % 2 ? .55 : 1.3; return [r * Math.cos(a), r * Math.sin(a)]; });
+const OBJ = { // outline around the center (counter-clockwise)
+  Board: { p: [[-1, -.1], [1, -.1], [1, 0], [-1, 0]], v: 2 },
+  Box: { p: [[-1, -.75], [1, -.75], [1, .75], [-1, .75]], v: 1 },
+  Star: { p: star, v: 0 },
+  House: { p: [[-1, -1], [1, -1], [1, .3], [0, 1.2], [-1, .3]], v: 3 },
+};
+const START = { L: [6, 8, 0], h: 0, o: [3, 4], obj: 'Board', v: 2, all: false, dim: 2 };
+let s = structuredClone(START);
+if (OBJ[q.get('obj')]) { s.obj = q.get('obj'); s.v = OBJ[s.obj].v; }
+if (q.has('lx')) s.L[0] = +q.get('lx'); if (q.has('ly')) s.L[1] = +q.get('ly'); if (q.has('lz')) s.L[2] = +q.get('lz');
+if (q.has('h')) s.h = +q.get('h'); if (q.has('ox')) s.o[0] = +q.get('ox'); if (q.has('oy')) s.o[1] = +q.get('oy');
+if (q.get('dim') == '3' || s.L[2]) s.dim = 3; if (q.has('all')) s.all = true;
+
+// the matrix (rows): it only needs the light and the floor!
+const matrix2 = ([x, y], h) => [[y - h, -x, h * x], [0, -h, h * y], [0, -1, y]];
+const matrix3 = ([x, y, z], h) => [[y - h, -x, 0, h * x], [0, -h, 0, h * y], [0, -z, y - h, h * z], [0, -1, 0, y]];
+const mul = (M, v) => M.map(r => r.reduce((a, m, i) => a + m * v[i], 0));
+const verts = () => OBJ[s.obj].p.map(([x, y]) => [s.o[0] + x, s.o[1] + y]);
+const f = n => { const r = Math.round(n * 100) / 100; return String(Object.is(r, -0) ? 0 : r).replace('-', '−'); };
+
+// ---------- side view
+const c = $('c'), g = c.getContext('2d'); let S, X0, Y0;
+const X = x => X0 + x * S, Y = y => Y0 - y * S, UX = p => (p - X0) / S, UY = p => (Y0 - p) / S;
+function sun(x, y) { g.fillStyle = g.strokeStyle = '#ffc000'; g.lineWidth = 3; g.beginPath(); g.arc(x, y, 11, 0, 7); g.fill(); for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4; g.beginPath(); g.moveTo(x + 15 * Math.cos(a), y + 15 * Math.sin(a)); g.lineTo(x + 22 * Math.cos(a), y + 22 * Math.sin(a)); g.stroke(); } }
+const dot = (x, y, col, t, dx = 12, dy = 6) => { g.fillStyle = col; g.beginPath(); g.arc(X(x), Y(y), 7, 0, 7); g.fill(); if (t) { g.font = '600 19px Roboto,Arial'; g.fillText(t, X(x) + dx, Y(y) + dy); } };
+const line = (a, b, col, w = 2, d = []) => { g.strokeStyle = col; g.lineWidth = w; g.setLineDash(d); g.beginPath(); g.moveTo(X(a[0]), Y(a[1])); g.lineTo(X(b[0]), Y(b[1])); g.stroke(); g.setLineDash([]); };
+function draw2() {
+  const r = c.parentElement.getBoundingClientRect(), k = devicePixelRatio; c.width = r.width * k; c.height = r.height * k; g.setTransform(k, 0, 0, k, 0, 0);
+  S = Math.min(r.width / 17, (r.height - 34) / 11.4); X0 = r.width / 2 - 2.5 * S; Y0 = r.height - 1.7 * S;
+  const l = Math.ceil(UX(0)), e = Math.floor(UX(r.width)); g.font = '13px Roboto,Arial'; g.textAlign = 'center';
+  for (let x = l; x <= e; x++) { line([x, -1], [x, 10], '#eee', 1); if (x % 2 == 0) { g.fillStyle = '#999'; g.fillText(f(x), X(x), Y(-1) + 17); } }
+  for (let y = -1; y <= 10; y++) line([l, y], [e, y], '#eee', 1);
+  g.textAlign = 'left'; const M = matrix2(s.L, s.h), vs = verts(), ok = vs.every(v => v[1] < s.L[1] && v[1] >= s.h - 1e-6);
+  const ps = vs.map(v => { const [x, , w] = mul(M, [...v, 1]); return x / w; });
+  line([UX(0), s.h], [UX(r.width), s.h], '#666', 4); g.fillStyle = '#1a8a5a'; g.font = '600 17px Roboto,Arial'; g.fillText('y = h = ' + f(s.h), 14, Y(s.h) + 24);
+  const V = vs[s.v], px = ps[s.v], good = V[1] < s.L[1];
+  if (ok) line([Math.min(...ps), s.h], [Math.max(...ps), s.h], '#333', 9);
+  if (s.all) vs.forEach((v, i) => { if (v[1] < s.L[1]) line(s.L, [ps[i], s.h], '#ffe08a', 1.5); });
+  if (good) line(s.L, [px, s.h], '#ffc000', 2.5); else line(s.L, V, '#c62828', 2, [6, 5]);
+  g.beginPath(); vs.forEach((v, i) => g[i ? 'lineTo' : 'moveTo'](X(v[0]), Y(v[1]))); g.closePath(); g.fillStyle = '#b07bff'; g.fill();
+  vs.forEach(v => { g.fillStyle = '#fff'; g.strokeStyle = '#7030a0'; g.lineWidth = 1.5; g.beginPath(); g.arc(X(v[0]), Y(v[1]), 4, 0, 7); g.fill(); g.stroke(); });
+  dot(...V, '#1f6fbf', 'V'); if (Number.isFinite(px)) dot(px, s.h, '#7030a0', 'P', 8, 26);
+  sun(X(s.L[0]), Y(s.L[1])); g.fillStyle = '#d98a00'; g.font = '600 19px Roboto,Arial'; g.fillText(`L (${f(s.L[0])}, ${f(s.L[1])})`, X(s.L[0]) + 28, Y(s.L[1]) + 6);
+}
+let drag = null; const snap = v => Math.round(v * 2) / 2, clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const pos = e => { const r = c.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }, inside = (x, y) => { let k = false; const p = verts(); for (let i = 0, j = p.length - 1; i < p.length; j = i++) if ((p[i][1] > y) != (p[j][1] > y) && x < (p[j][0] - p[i][0]) * (y - p[i][1]) / (p[j][1] - p[i][1]) + p[i][0]) k = !k; return k; };
+function hit(px, py) {
+  if (Math.hypot(px - X(s.L[0]), py - Y(s.L[1])) < 30) return 'L';
+  const x = UX(px), y = UY(py), b = verts(), near = Math.min(...b.map(v => Math.hypot(px - X(v[0]), py - Y(v[1]))));
+  if (near < 13 || inside(x, y) || inside(x, y - 12 / S) || inside(x, y + 12 / S)) return 'o';
+  return Math.abs(py - Y(s.h)) < 14 ? 'h' : null;
+}
+c.onpointerdown = e => { const [px, py] = pos(e); drag = hit(px, py); if (!drag) return; c.setPointerCapture(e.pointerId);
+  if (drag == 'o') { verts().forEach((v, i) => { if (Math.hypot(px - X(v[0]), py - Y(v[1])) < 13) s.v = i; }); drag = { o: [UX(px) - s.o[0], UY(py) - s.o[1]] }; } update(); };
+c.onpointermove = e => { const [px, py] = pos(e); if (!drag) { c.style.cursor = hit(px, py) ? 'grab' : ''; return; } const x = UX(px), y = UY(py);
+  if (drag == 'L') { s.L[0] = clamp(snap(x), -6, 11); s.L[1] = clamp(snap(y), 1, 9.5); } else if (drag == 'h') s.h = clamp(snap(y), -1, 3); else s.o = [clamp(snap(x - drag.o[0]), -5, 10), clamp(snap(y - drag.o[1]), 0, 9)]; update(); };
+c.onpointerup = c.onpointercancel = () => drag = null;
+
+// ---------- numbers
+const cell = (t, k) => `<span class="${k || ''}">${t}</span>`, mat = (rows, cols) => `<span class="m" style="grid-template-columns:repeat(${cols},auto)">${rows.flat().join('')}</span>`;
+const Ls = a => cell(`L<sub>${a}</sub>`, 'L'), lh = `<span>${Ls('y')}−${cell('h', 'h')}</span>`, neg = a => `<span>−${a}</span>`, H = cell('h', 'h'), hl = a => `<span>${H}·${Ls(a)}</span>`, O = cell('0'), I = '<span>−1</span>';
+const SYM = { 2: [[lh, neg(Ls('x')), hl('x')], [O, neg(H), hl('y')], [O, I, Ls('y')]], 3: [[lh, neg(Ls('x')), O, hl('x')], [O, neg(H), O, hl('y')], [O, neg(Ls('z')), lh, hl('z')], [O, I, O, Ls('y')]] };
+let last = '';
+function numbers() {
+  const three = s.dim == 3, V = [...verts()[s.v], ...(three ? [0] : []), 1], M = three ? matrix3(s.L, s.h) : matrix2(s.L, s.h), R = mul(M, V), n = M.length, w = R[n - 1];
+  $('sym').innerHTML = mat(SYM[s.dim], n);
+  $('num').innerHTML = mat(M.map(r => r.map(x => cell(f(x)))), n) + '·' + mat(V.map(x => [cell(f(x), 'V')]), 1) + '=' + mat(R.map(x => [cell(f(x))]), 1);
+  $('div').innerHTML = w ? `w = ${f(w)} &nbsp;→&nbsp; <span class="P">P = (${R.slice(0, -1).map(x => f(x / w)).join(', ')})</span>` : 'w = 0: no hit';
+  const vs = verts(); $('msg').textContent = vs.some(v => v[1] >= s.L[1]) ? 'Part of the object is above the light (w ≤ 0): wrong shadow!' : vs.some(v => v[1] < s.h - 1e-6) ? 'Part of the object is below the floor: wrong shadow!' : '';
+  $('m2').className = three ? '' : 'on'; $('m3').className = three ? 'on' : ''; $('h').value = s.h; $('lz').value = s.L[2]; $('all').checked = s.all;
+  document.querySelectorAll('#objs button').forEach(b => b.className = b.textContent == s.obj ? 'on' : '');
+}
+let update3 = () => {};
+function update() { draw2(); numbers(); update3(); }
+for (const n in OBJ) { const b = document.createElement('button'); b.textContent = n; b.onclick = () => { s.obj = n; s.v = OBJ[n].v; update(); $('same').textContent = '(new object, same matrix!)'; clearTimeout(last); last = setTimeout(() => $('same').textContent = '', 3000); }; $('objs').append(b, ' '); }
+$('h').oninput = e => { s.h = +e.target.value; update(); }; $('lz').oninput = e => { s.L[2] = +e.target.value; if (s.L[2]) s.dim = 3; update(); }; $('all').onchange = e => { s.all = e.target.checked; update(); };
+$('m2').onclick = () => { s.dim = 2; s.L[2] = 0; update(); }; $('m3').onclick = () => { s.dim = 3; update(); }; $('reset').onclick = () => { s = structuredClone(START); update(); };
+addEventListener('resize', update); update();
+
+// ---------- 3D view (three.js): the shadow is the same mesh, drawn a second time with our matrix
+try {
+  const THREE = await import('three'), { OrbitControls } = await import('three/addons/controls/OrbitControls.js');
+  const r = new THREE.WebGLRenderer({ antialias: true }); $('v3').append(r.domElement); const sc = new THREE.Scene(); sc.background = new THREE.Color('#eef1f6');
+  const cam = new THREE.PerspectiveCamera(40, 1, 1, 100), ctl = new OrbitControls(cam, r.domElement); cam.position.set(1, 8.5, 19); ctl.target.set(2.5, 2.6, 0); ctl.update();
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(26, 16), new THREE.MeshBasicMaterial({ color: '#d5dae3' })); floor.rotation.x = -Math.PI / 2; const grid = new THREE.GridHelper(26, 26, '#aab', '#c3c9d4'); sc.add(floor, grid);
+  const lamp = new THREE.PointLight('#fff', 150), bulb = new THREE.Mesh(new THREE.SphereGeometry(.28), new THREE.MeshBasicMaterial({ color: '#ffc000' })); sc.add(lamp, bulb, new THREE.HemisphereLight('#fff', '#99a', 1.6));
+  const mesh = new THREE.Mesh(undefined, new THREE.MeshStandardMaterial({ color: '#b07bff', roughness: .6 })), shadow = new THREE.Mesh(undefined, new THREE.MeshBasicMaterial({ color: '#3a3f4a', side: THREE.DoubleSide }));
+  shadow.matrixAutoUpdate = false; shadow.frustumCulled = false; const ray = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: '#d98a00' })); ray.frustumCulled = false; sc.add(mesh, shadow, ray); let cur;
+  update3 = () => {
+    if (cur != s.obj) { cur = s.obj; const sh = new THREE.Shape(OBJ[cur].p.map(p => new THREE.Vector2(...p))), geo = new THREE.ExtrudeGeometry(sh, { depth: 2, bevelEnabled: false }); geo.translate(0, 0, -1); mesh.geometry.dispose(); mesh.geometry = shadow.geometry = geo; }
+    mesh.position.set(...s.o, 0); mesh.updateMatrix(); lamp.position.set(...s.L); bulb.position.set(...s.L); floor.position.y = s.h - .02; grid.position.y = s.h - .01;
+    const M = new THREE.Matrix4().set(...matrix3(s.L, s.h).flat()), lift = new THREE.Matrix4().makeTranslation(0, .03, 0); // lift: against z-fighting
+    shadow.matrix.copy(lift).multiply(M).multiply(mesh.matrix); shadow.visible = verts().every(v => v[1] < s.L[1] && v[1] >= s.h - 1e-6);
+    const V = verts()[s.v], R = mul(matrix3(s.L, s.h), [...V, 0, 1]); ray.visible = R[3] > 0; ray.geometry.dispose(); ray.geometry = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(...s.L), new THREE.Vector3(R[0] / R[3], s.h, R[2] / R[3])]);
+  };
+  const size = () => { const b = $('v3').getBoundingClientRect(); r.setPixelRatio(devicePixelRatio); r.setSize(b.width, b.height); cam.aspect = b.width / b.height; cam.updateProjectionMatrix(); }; addEventListener('resize', size); size(); update3();
+  r.setAnimationLoop(() => { ctl.update(); r.render(sc, cam); });
+} catch (e) { console.warn(e); $('v3').style.display = 'none'; update(); }
+</script>
+</body>
+</html>

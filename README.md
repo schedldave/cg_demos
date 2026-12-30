@@ -19,5 +19,6 @@ A demo which helps to explain the z-buffer technique (i.e., drawing order and th
 ## [Shading](https://schedldave.github.io/cg_demos/00_shading/)
 Shows simple shading techniques (i.e., Phong, Gourad, and flat shading)
 
-
-
+## [Projected Shadows](https://schedldave.github.io/cg_demos/00_projected_shadows/)
+How the projection matrix of a planar shadow is built from the light position and the floor height: drag the light, the floor and the object, with live numbers (2D 3x3 or 3D 4x4 matrix).
+Start values via URL: `?obj=Star&lx=6&ly=8&lz=2&h=1&all`, `&dim=3`.
